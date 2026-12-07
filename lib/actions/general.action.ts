@@ -1,183 +1,93 @@
 "use server";
 
-import OpenAI from "openai";
-
 import { db } from "@/firebase/admin";
-import { feedbackSchema } from "@/constants";
-
-const openai = new OpenAI({
-  apiKey: process.env.OPENROUTER_API_KEY,
-  baseURL: "https://openrouter.ai/api/v1",
-});
+import { getCurrentUser } from "@/lib/actions/auth.action";
+import { ollamaChat } from "@/lib/ollama";
 
 export async function createFeedback(params: CreateFeedbackParams) {
   const { interviewId, userId, transcript, feedbackId } = params;
-
   try {
-    const formattedTranscript = transcript
-      .map(
-        (sentence: { role: string; content: string }) =>
-          `- ${sentence.role}: ${sentence.content}\n`
-      )
-      .join("");
-
-    const completion = await openai.chat.completions.create({
-      model: "openai/gpt-3.5-turbo", // free + stable
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a professional interviewer analyzing a mock interview. Return ONLY valid JSON.",
-        },
-        {
-          role: "user",
-          content: `
-You are an AI interviewer analyzing a mock interview.
-
-Transcript:
-${formattedTranscript}
-
-Evaluate the candidate and return STRICT JSON in this format:
-
-{
-  "totalScore": number,
-  "categoryScores": [
-  {
-    "name": "Communication",
-    "score": number,
-    "comment": "string"
-  },
-  {
-    "name": "Technical Skills",
-    "score": number,
-    "comment": "string"
-  },
-  {
-    "name": "Problem Solving",
-    "score": number,
-    "comment": "string"
-  },
-  {
-    "name": "Cultural Fit",
-    "score": number,
-    "comment": "string"
-  },
-  {
-    "name": "Confidence",
-    "score": number,
-    "comment": "string"
-  }
-],
-  "strengths": string[],
-  "areasForImprovement": string[],
-  "finalAssessment": string
-}
-
-Rules:
-- Score between 0–100
-- No extra text
-- No markdown
-- Only JSON
-`,
-        },
-      ],
-    });
-
-    const text = completion.choices[0]?.message?.content || "{}";
-
-    // 🛡️ Safe parsing
-    let object;
-    try {
-      object = JSON.parse(text);
-    } catch {
-      console.error("Invalid JSON from AI:", text);
-      throw new Error("Failed to parse AI response");
-    }
-
-    const feedback = {
-      interviewId,
-      userId,
-      totalScore: object.totalScore,
-      categoryScores: object.categoryScores,
-      strengths: object.strengths,
-      areasForImprovement: object.areasForImprovement,
-      finalAssessment: object.finalAssessment,
-      createdAt: new Date().toISOString(),
-    };
-
-    let feedbackRef;
-
+    const user = await getCurrentUser();
+    if (!user || user.id !== userId) throw new Error("Please sign in to save feedback.");
+    const answers = transcript.filter((line) => line.role === "user" && line.content.trim());
+    if (!answers.length) throw new Error("Answer at least one question before requesting feedback.");
+    const ref = feedbackId ? db.collection("feedback").doc(feedbackId) : db.collection("feedback").doc();
     if (feedbackId) {
-      feedbackRef = db.collection("feedback").doc(feedbackId);
-    } else {
-      feedbackRef = db.collection("feedback").doc();
+      const existing = await ref.get();
+      if (existing.exists && existing.data()?.userId !== userId) throw new Error("Feedback does not belong to this user.");
     }
-
-    await feedbackRef.set(feedback);
-
-    return { success: true, feedbackId: feedbackRef.id };
+    await ref.set({
+      interviewId, userId, transcript: transcript.slice(-40),
+      scored: false, status: "pending", totalScore: 0, categoryScores: [], strengths: [],
+      areasForImprovement: [], finalAssessment: `You answered ${answers.length} question${answers.length === 1 ? "" : "s"}. Your feedback is being generated.`,
+      createdAt: new Date().toISOString(),
+    });
+    return { success: true, feedbackId: ref.id };
   } catch (error) {
-    console.error("Error saving feedback:", error);
-    return { success: false };
+    console.error("Feedback save error:", error);
+    return { success: false, error: error instanceof Error ? error.message : "Could not save feedback." };
   }
 }
 
-// 🔽 NO CHANGE BELOW (these are fine)
+export async function generateScoredFeedback(feedbackId: string) {
+  try {
+    const user = await getCurrentUser();
+    if (!user) throw new Error("Please sign in again.");
+    const ref = db.collection("feedback").doc(feedbackId);
+    const snapshot = await ref.get();
+    const existing = snapshot.data();
+    if (!existing || existing.userId !== user.id) throw new Error("Feedback not found.");
+    if (existing.status === "ready") return { success: true };
+    if (!Array.isArray(existing.transcript) || !existing.transcript.length)
+      throw new Error("This older feedback has no saved transcript. Retake the interview to generate a score.");
+
+    const content = await ollamaChat(
+      "Evaluate this mock interview fairly. Return only JSON matching the schema. Scores are integers from 0 to 100. Give specific, actionable comments tied to the candidate's actual answers.",
+      JSON.stringify(existing.transcript),
+      { type: "object", properties: {
+        totalScore: { type: "integer" },
+        categoryScores: { type: "array", items: { type: "object", properties: {
+          name: { type: "string" }, score: { type: "integer" }, comment: { type: "string" },
+        }, required: ["name", "score", "comment"] } },
+        strengths: { type: "array", items: { type: "string" } },
+        areasForImprovement: { type: "array", items: { type: "string" } },
+        finalAssessment: { type: "string" },
+      }, required: ["totalScore", "categoryScores", "strengths", "areasForImprovement", "finalAssessment"] }
+    );
+    const feedback = JSON.parse(content);
+    if (!Number.isFinite(feedback.totalScore) || !Array.isArray(feedback.categoryScores) ||
+      !Array.isArray(feedback.strengths) || !Array.isArray(feedback.areasForImprovement) ||
+      typeof feedback.finalAssessment !== "string") throw new Error("Ollama returned incomplete feedback.");
+    await ref.update({ ...feedback, scored: true, status: "ready" });
+    return { success: true };
+  } catch (error) {
+    console.error("Feedback generation error:", error);
+    return { success: false, error: error instanceof Error ? error.message : "Could not generate feedback." };
+  }
+}
 
 export async function getInterviewById(id: string): Promise<Interview | null> {
   const interview = await db.collection("interviews").doc(id).get();
   return interview.data() as Interview | null;
 }
 
-export async function getFeedbackByInterviewId(
-  params: GetFeedbackByInterviewIdParams
-): Promise<Feedback | null> {
+export async function getFeedbackByInterviewId(params: GetFeedbackByInterviewIdParams): Promise<Feedback | null> {
   const { interviewId, userId } = params;
-
-  const querySnapshot = await db
-    .collection("feedback")
-    .where("interviewId", "==", interviewId)
-    .where("userId", "==", userId)
-    .limit(1)
-    .get();
-
-  if (querySnapshot.empty) return null;
-
-  const feedbackDoc = querySnapshot.docs[0];
-  return { id: feedbackDoc.id, ...feedbackDoc.data() } as Feedback;
+  const snapshot = await db.collection("feedback")
+    .where("interviewId", "==", interviewId).where("userId", "==", userId).limit(1).get();
+  if (snapshot.empty) return null;
+  const doc = snapshot.docs[0];
+  return { id: doc.id, ...doc.data() } as Feedback;
 }
 
-export async function getLatestInterviews(
-  params: GetLatestInterviewsParams
-): Promise<Interview[] | null> {
+export async function getLatestInterviews(params: GetLatestInterviewsParams): Promise<Interview[] | null> {
   const { userId, limit = 20 } = params;
-
-  const interviews = await db
-    .collection("interviews")
-    .orderBy("createdAt", "desc")
-    .where("finalized", "==", true)
-    .where("userId", "!=", userId)
-    .limit(limit)
-    .get();
-
-  return interviews.docs.map((doc) => ({
-    id: doc.id,
-    ...doc.data(),
-  })) as Interview[];
+  const interviews = await db.collection("interviews").orderBy("createdAt", "desc")
+    .where("finalized", "==", true).where("userId", "!=", userId).limit(limit).get();
+  return interviews.docs.map((doc) => ({ id: doc.id, ...doc.data() })) as Interview[];
 }
 
-export async function getInterviewsByUserId(
-  userId: string
-): Promise<Interview[] | null> {
-  const interviews = await db
-    .collection("interviews")
-    .where("userId", "==", userId)
-    .orderBy("createdAt", "desc")
-    .get();
-
-  return interviews.docs.map((doc) => ({
-    id: doc.id,
-    ...doc.data(),
-  })) as Interview[];
+export async function getInterviewsByUserId(userId: string): Promise<Interview[] | null> {
+  const interviews = await db.collection("interviews").where("userId", "==", userId).orderBy("createdAt", "desc").get();
+  return interviews.docs.map((doc) => ({ id: doc.id, ...doc.data() })) as Interview[];
 }

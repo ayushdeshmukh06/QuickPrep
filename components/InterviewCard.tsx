@@ -5,8 +5,10 @@ import Image from "next/image";
 import { Button } from "./ui/button";
 import Link from "next/link";
 import DisplayTechIcons from "./DisplayTechIcons";
+import { getFeedbackByInterviewId } from "@/lib/actions/general.action";
+import { parseIntakeAnswer } from "@/lib/interview-intake";
 
-const InterviewCard = ({
+const InterviewCard = async ({
   interviewId,
   userId,
   role,
@@ -14,8 +16,13 @@ const InterviewCard = ({
   techstack,
   createdAt,
 }: InterviewCardProps) => {
-  const feedback = null as Feedback | null;
+  const feedback = interviewId && userId
+    ? await getFeedbackByInterviewId({ interviewId, userId })
+    : null;
+  const awaitingScore = (feedback as (Feedback & { status?: string }) | null)?.status === "pending";
+  const scored = !!feedback && !awaitingScore && (feedback as Feedback & { scored?: boolean }).scored !== false;
   const normalizedType = /mix/gi.test(type) ? "Mixed" : type;
+  const displayRole = parseIntakeAnswer(0, role) || role;
   const formattedDate = dayjs(
     feedback?.createdAt || createdAt || Date.now(),
   ).format("MMM D, YYYY");
@@ -33,7 +40,7 @@ const InterviewCard = ({
             height={90}
             className="rounded-full object-fit size-[90px]"
           />
-          <h3 className="mt-5 capitalize">{role} Interview</h3>
+          <h3 className="mt-5 capitalize">{displayRole} Interview</h3>
           <div className="flex flex-row gap-5 mt-3">
             <div className="flex flex-row gap-2">
               <Image
@@ -46,25 +53,19 @@ const InterviewCard = ({
             </div>
             <div className="flex flex-row gap-2 items-center">
               <Image src="star.svg" alt="rating" width={22} height={22} />
-              <p>{feedback?.totalScore || "--"}/100</p>
+              <p>{scored ? `${feedback.totalScore}/100` : awaitingScore ? "Scoring…" : "--"}</p>
             </div>
           </div>
           <p className="line-clamp-2 mt-5">
             {feedback?.finalAssessment ||
-              "You haven't taken the interview yet. Take it now t improve your skills."}
+              "You haven't taken the interview yet. Take it now to improve your skills."}
           </p>
         </div>
         <div className="flex flex-row justify-between">
           <DisplayTechIcons techStack={techstack} />
-          <Button className="btn-primary">
-            <Link
-              href={
-                feedback
-                  ? `/interview/${interviewId}/feedback`
-                  : `/interview/${interviewId}`
-              }
-            >
-              {feedback ? "check feedback" : "View Interview"}
+          <Button asChild className="btn-primary">
+            <Link href={feedback ? `/interview/${interviewId}/feedback` : `/interview/${interviewId}`}>
+              {awaitingScore ? "View feedback progress" : feedback ? "View feedback" : "Start interview"}
             </Link>
           </Button>
         </div>

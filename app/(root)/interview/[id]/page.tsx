@@ -10,6 +10,7 @@ import {
 } from "@/lib/actions/general.action";
 import { getCurrentUser } from "@/lib/actions/auth.action";
 import DisplayTechIcons from "@/components/DisplayTechIcons";
+import { parseIntakeAnswer } from "@/lib/interview-intake";
 
 const InterviewDetails = async ({ params }: RouteParams) => {
   const { id } = await params;
@@ -36,7 +37,7 @@ const InterviewDetails = async ({ params }: RouteParams) => {
               height={40}
               className="rounded-full object-cover size-[40px]"
             />
-            <h3 className="capitalize">{interview.role} Interview</h3>
+            <h3 className="capitalize">{parseIntakeAnswer(0, interview.role) || interview.role} Interview</h3>
           </div>
 
           <DisplayTechIcons techStack={interview.techstack} />

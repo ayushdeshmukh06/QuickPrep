@@ -9,6 +9,8 @@ import {
 } from "@/lib/actions/general.action";
 import { Button } from "@/components/ui/button";
 import { getCurrentUser } from "@/lib/actions/auth.action";
+import FeedbackGenerator from "@/components/FeedbackGenerator";
+import { parseIntakeAnswer } from "@/lib/interview-intake";
 
 const Feedback = async ({ params }: RouteParams) => {
   const { id } = await params;
@@ -21,6 +23,14 @@ const Feedback = async ({ params }: RouteParams) => {
     interviewId: id,
     userId: user?.id!,
   });
+
+  if (!feedback) {
+    return <section className="section-feedback">
+      <h1 className="text-4xl font-semibold">Feedback is not available yet</h1>
+      <p>Your interview feedback has not been saved. Return to the interview and use “Retry saving feedback.”</p>
+      <Button asChild className="btn-primary"><Link href={`/interview/${id}`}>Back to interview</Link></Button>
+    </section>;
+  }
 
   const rawCategoryScores = feedback?.categoryScores;
 
@@ -46,7 +56,7 @@ const Feedback = async ({ params }: RouteParams) => {
       <div className="flex flex-row justify-center">
         <h1 className="text-4xl font-semibold">
           Feedback on the Interview -{" "}
-          <span className="capitalize">{interview.role}</span> Interview
+          <span className="capitalize">{parseIntakeAnswer(0, interview.role) || interview.role}</span> Interview
         </h1>
       </div>
 
@@ -57,10 +67,7 @@ const Feedback = async ({ params }: RouteParams) => {
             <Image src="/star.svg" width={22} height={22} alt="star" />
             <p>
               Overall Impression:{" "}
-              <span className="text-primary-200 font-bold">
-                {feedback?.totalScore}
-              </span>
-              /100
+              {(feedback as (Feedback & { scored?: boolean }) | null)?.scored === false ? "Score unavailable" : <><span className="text-primary-200 font-bold">{feedback?.totalScore ?? "N/A"}</span>/100</>}
             </p>
           </div>
 
@@ -79,6 +86,8 @@ const Feedback = async ({ params }: RouteParams) => {
       <hr />
 
       <p>{feedback?.finalAssessment}</p>
+      {(feedback as Feedback & { status?: string }).status === "pending" &&
+        <FeedbackGenerator feedbackId={feedback.id} autoStart />}
 
       {/* Interview Breakdown */}
       <div className="flex flex-col gap-4">
