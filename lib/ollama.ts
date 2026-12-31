@@ -1,28 +1,67 @@
-const baseUrl = process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";
-const model = process.env.OLLAMA_MODEL || "llama3.2:3b";
+const apiKey = process.env.OPENROUTER_API_KEY;
+const model = process.env.OPENROUTER_MODEL || "openai/gpt-4o";
+const baseUrl = "https://openrouter.ai/api/v1";
 
-export async function ollamaChat(system: string, user: string, format?: object, timeoutMs = 120000): Promise<string> {
+export async function ollamaChat(
+  system: string,
+  user: string,
+  format?: object,
+  timeoutMs = 120000
+): Promise<string> {
+  if (!apiKey) {
+    throw new Error("OPENROUTER_API_KEY is not configured.");
+  }
+
   let response: Response;
+
   try {
-    response = await fetch(`${baseUrl}/api/chat`, {
+    response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, stream: false, ...(format ? { format } : {}), messages: [
-        { role: "system", content: system }, { role: "user", content: user },
-      ], options: { temperature: 0.3 } }),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        "X-OpenRouter-Title": "QuickPrep",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature: 0.3,
+        max_tokens:3000,
+        ...(format ? {
+          response_format: { type: "json_object" },
+        } : {}),
+      }),
       signal: AbortSignal.timeout(timeoutMs),
       cache: "no-store",
     });
   } catch (error) {
-    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))
-      throw new Error("Ollama took too long to respond.");
-    throw new Error(`Cannot reach Ollama at ${baseUrl}. Start Ollama and pull ${model}.`);
+    if (
+      error instanceof Error &&
+      (error.name === "TimeoutError" || error.name === "AbortError")
+    ) {
+      throw new Error("OpenRouter took too long to respond.");
+    }
+
+    throw new Error("Cannot connect to OpenRouter API.");
   }
+
   if (!response.ok) {
-    const detail = (await response.text()).slice(0, 300);
-    throw new Error(`Ollama returned ${response.status}: ${detail}`);
+    const detail = (await response.text()).slice(0, 500);
+    throw new Error(
+      `OpenRouter returned ${response.status}: ${detail}`
+    );
   }
+
   const data = await response.json();
-  if (typeof data.message?.content !== "string") throw new Error("Ollama returned an empty response.");
-  return data.message.content;
+
+  const content = data.choices?.[0]?.message?.content;
+
+  if (typeof content !== "string" || !content.trim()) {
+    throw new Error("OpenRouter returned an empty response.");
+  }
+
+  return content;
 }
